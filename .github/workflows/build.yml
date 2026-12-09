@@ -1,0 +1,54 @@
+name: Build
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find the project (a zip dropped in the repo, or plain files)
+        run: |
+          P=.
+          for z in *.zip; do
+            [ -f "$z" ] || continue
+            if unzip -l "$z" | grep -q "platformio.ini"; then
+              rm -rf proj && mkdir proj && unzip -q "$z" -d proj
+              P=$(dirname "$(find proj -name platformio.ini | head -1)")
+              break
+            fi
+          done
+          echo "PROJ=$P" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('**/platformio.ini') }}
+      - run: pip install platformio esptool
+      - name: Build
+        run: pio run -d "$PROJ"
+      - name: Merge into one full file
+        run: |
+          cd "$PROJ/.pio/build/esp32s3"
+          BOOT=$(find ~/.platformio -name boot_app0.bin | head -n1)
+          python -m esptool --chip esp32s3 merge_bin -o firmware-factory.bin \
+            --flash_mode dio --flash_freq 80m --flash_size 16MB \
+            0x0 bootloader.bin 0x8000 partitions.bin 0xe000 "$BOOT" 0x10000 firmware.bin
+          cp firmware.bin firmware-factory.bin "$GITHUB_WORKSPACE/"
+      - name: Publish the files under Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "fw-${{ github.run_number }}" firmware-factory.bin firmware.bin \
+            --title "Firmware build ${{ github.run_number }}" \
+            --notes "firmware-factory.bin = full flash at 0x0. firmware.bin = update from Settings > Firmware update."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: |
+            firmware-factory.bin
+            firmware.bin
